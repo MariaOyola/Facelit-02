@@ -1,0 +1,122 @@
+services:
+  # Base de Datos - PostgreSQL
+  database:
+    image: postgres:16-alpine
+    container_name: facelit-database
+    environment:
+      POSTGRES_USER: ${DB_USERNAME:-facelit_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-facelit_secure_password}
+      POSTGRES_DB: ${DB_NAME:-facelit_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - facelit-db-data:/var/lib/postgresql/data
+      # Montar el directorio de Liquibase para inicializar la BD
+      - ./FaceLit-DB:/docker-entrypoint-initdb.d/liquibase
+    networks:
+      - facelit-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-facelit_user}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Liquibase - aplica DDL/DML y crea la estructura de la base de datos
+  liquibase:
+    image: liquibase/liquibase:4.27
+    container_name: facelit-liquibase
+    depends_on:
+      database:
+        condition: service_healthy
+    working_dir: /liquibase/changelog
+    volumes:
+      - ./FaceLit-DB:/liquibase/changelog
+    command:
+      - --url=jdbc:postgresql://database:5432/${DB_NAME:-facelit_db}
+      - --username=${DB_USERNAME:-facelit_user}
+      - --password=${DB_PASSWORD:-facelit_secure_password}
+      - --changeLogFile=changelog-master.yaml
+      - update
+    networks:
+      - facelit-network
+    restart: "no"
+
+  # Backend - Spring Boot
+  backend:
+    build:
+      context: ./FaceLit-Backend
+      dockerfile: Dockerfile
+    container_name: facelit-backend
+    environment:
+      # Variables de conexión a BD
+      DB_URL: jdbc:postgresql://database:5432/${DB_NAME:-facelit_db}
+      DB_USERNAME: ${DB_USERNAME:-facelit_user}
+      DB_PASSWORD: ${DB_PASSWORD:-facelit_secure_password}
+      # Variables de JWT
+      JWT_SECRET: ${JWT_SECRET:-tu_secreto_jwt_super_largo_y_seguro_minimo_32_caracteres}
+      # Variables de correo
+      MAIL_USERNAME: ${MAIL_USERNAME:-tu_email@gmail.com}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-tu_app_password}
+      # Otras configuraciones
+      SPRING_PROFILES_ACTIVE: docker
+      JAVA_OPTS: "-Xmx512m -Xms256m"
+    ports:
+      - "8080:8080"
+    depends_on:
+      database:
+        condition: service_healthy
+      liquibase:
+        condition: service_completed_successfully
+    volumes:
+      # Para logs
+      - facelit-backend-logs:/app/logs
+    networks:
+      - facelit-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Frontend - React Native/Expo
+  frontend:
+    build:
+      context: ./FaceLit/FaceLit-fixed
+      dockerfile: Dockerfile
+    container_name: facelit-frontend
+    environment:
+      # URL de API del backend (desde el contenedor)
+      REACT_APP_API_URL: http://backend:8080
+      # Versión de Expo
+      EXPO_DEBUG: "false"
+    ports:
+      - "3000:3000"
+      - "19000:19000"
+      - "19001:19001"
+    depends_on:
+      - backend
+    volumes:
+      # Para desarrollo (opcional)
+      - ./FaceLit/FaceLit-fixed/app:/app/app
+      - ./FaceLit/FaceLit-fixed/shared:/app/shared
+      - ./FaceLit/FaceLit-fixed/hooks:/app/hooks
+      # Excluir node_modules del contexto del host
+      - /app/node_modules
+    networks:
+      - facelit-network
+    restart: unless-stopped
+
+# Redes
+networks:
+  facelit-network:
+    driver: bridge
+
+# Volúmenes
+volumes:
+  facelit-db-data:
+    driver: local
+  facelit-backend-logs:
+    driver: local
